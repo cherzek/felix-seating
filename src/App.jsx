@@ -12,7 +12,7 @@ import {
 
 /**
  * FELIX v9.1 (Production Brain Sync & Portability Update)
- * - Fixed: Configured VITE_GEMINI_API_KEY and active gemini-2.5-flash endpoint.
+ * - Fixed: Configured VITE_GEMINI_API_KEY and active gemini-3.5-flash-lite endpoint.
  * - Restored: State-aware roster merging and IEP/504/ELL front-row compliance.
  * - Preserved: Save/Load .json configuration portability, context-aware removal,
  *   dynamic font scaling, and rear-base U-shape orientations.
@@ -222,7 +222,7 @@ export default function App() {
 
     const fetchWithRetry = async (retries = 0) => {
       try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
