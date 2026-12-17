@@ -7,21 +7,91 @@ import {
   ArrowRightCircle, AlertCircle, PanelLeftOpen, PanelRightOpen,
   Loader2, Wand2, Info, Copyright, ExternalLink, ChevronDown,
   FileText, Image as ImageIcon, Download, ArrowLeft, ShieldCheck,
-  Grid3X3, Square, Boxes, Columns, Trash2, Save, Upload
+  Grid3X3, Square, Boxes, Columns, Trash2, Save, Upload, FileSpreadsheet
 } from 'lucide-react';
 
 /**
- * FELIX v9.1 (Production Brain Sync & Portability Update)
- * - Fixed: Configured VITE_GEMINI_API_KEY and active gemini-3.5-flash-lite endpoint.
- * - Restored: State-aware roster merging and IEP/504/ELL front-row compliance.
- * - Preserved: Save/Load .json configuration portability, context-aware removal,
- *   dynamic font scaling, and rear-base U-shape orientations.
+ * FELIX v9.2 (ICT Co-Teacher, Auto-Save, CSV/JSON & Drag-and-Drop Update)
+ * - Added: Drag-and-drop .json / .csv / .txt file loading directly onto the seating grid.
+ * - Added: Upgraded ICT Co-Teacher systemInstruction prompt & optional teacherConstraints field.
+ * - Added: Silent localStorage auto-save with versioned key + Clear Chart reset button.
+ * - Added: Dual-format JSON & CSV import/export (supports 4-col Felix CSV and 2-col Roster CSV).
+ * - Preserved: Active gemini-3.5-flash-lite endpoint, VITE_GEMINI_API_KEY injection,
+ *   context-aware desk removal, dynamic font scaling, and rear-base U-shape orientations.
  */
+
+const STORAGE_KEY = 'felix_active_chart_v9';
+const DEFAULT_GRID_SIZE = { rows: 7, cols: 9 };
+const DEFAULT_DESKS = ['1-2', '1-3', '1-5', '1-6', '3-2', '3-3', '3-5', '3-6'];
+const DEFAULT_DETAILS = {
+  className: 'Class Layout',
+  period: 'Section 001',
+  date: new Date().toLocaleDateString(),
+};
+
+const loadSavedState = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.gridSize && Array.isArray(parsed.desks)) {
+      return parsed;
+    }
+  } catch (e) {
+    console.warn('Felix: Could not restore saved chart from localStorage.', e);
+  }
+  return null;
+};
+
+const escapeCSV = (value) => {
+  const str = String(value ?? '');
+  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+};
+
+const parseCSVLine = (line) => {
+  const result = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+};
+
+const normalizeAccommodation = (val) => {
+  const upper = String(val || '').toUpperCase().trim();
+  if (upper.includes('IEP')) return 'IEP';
+  if (upper.includes('504')) return '504';
+  if (upper.includes('ELL') || upper.includes('ENL')) return 'ELL';
+  return '';
+};
 
 export default function App() {
   const apiKey = import.meta.env?.VITE_GEMINI_API_KEY || ""; 
   const gridRef = useRef(null);
   const fileInputRef = useRef(null);
+  const initialSave = useRef(loadSavedState()).current;
 
   // --- UI Visibility State ---
   const [activeMenu, setActiveMenu] = useState(null); 
@@ -29,22 +99,43 @@ export default function App() {
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [saveStatus, setSaveStatus] = useState('Saved locally');
 
-  // --- Room Configuration State ---
-  const [gridSize, setGridSize] = useState({ rows: 7, cols: 9 });
-  const [desks, setDesks] = useState(new Set(['1-2', '1-3', '1-5', '1-6', '3-2', '3-3', '3-5', '3-6']));
-  const [seats, setSeats] = useState({});
-  const [studentMetadata, setStudentMetadata] = useState({});
+  // --- Room Configuration State (Hydrated from localStorage) ---
+  const [gridSize, setGridSize] = useState(initialSave?.gridSize || DEFAULT_GRID_SIZE);
+  const [desks, setDesks] = useState(
+    () => new Set(initialSave?.desks || DEFAULT_DESKS)
+  );
+  const [seats, setSeats] = useState(initialSave?.seats || {});
+  const [studentMetadata, setStudentMetadata] = useState(initialSave?.studentMetadata || {});
   
   // --- Workspace Logic State ---
   const [rosterInput, setRosterInput] = useState('');
+  const [teacherConstraints, setTeacherConstraints] = useState(initialSave?.teacherConstraints || '');
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState(null);
-  const [details, setDetails] = useState({
-    className: 'Class Layout',
-    period: 'Section 001',
-    date: new Date().toLocaleDateString(),
-  });
+  const [details, setDetails] = useState(initialSave?.details || DEFAULT_DETAILS);
+
+  // --- Silent localStorage Auto-Save ---
+  useEffect(() => {
+    try {
+      const payload = {
+        version: '9.2',
+        gridSize,
+        desks: Array.from(desks),
+        seats,
+        studentMetadata,
+        details,
+        teacherConstraints,
+        updatedAt: new Date().toISOString()
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      setSaveStatus('Auto-saved');
+    } catch (e) {
+      setSaveStatus('Save unavailable');
+    }
+  }, [gridSize, desks, seats, studentMetadata, details, teacherConstraints]);
 
   // --- Ad & Script Effects ---
   useEffect(() => {
@@ -113,6 +204,20 @@ export default function App() {
     setStudentMetadata({});
   };
 
+  const handleClearChart = () => {
+    if (!window.confirm('Clear all student names, accommodations, and saved browser data for this chart?')) return;
+    setGridSize(DEFAULT_GRID_SIZE);
+    setDesks(new Set(DEFAULT_DESKS));
+    setSeats({});
+    setStudentMetadata({});
+    setTeacherConstraints('');
+    setRosterInput('');
+    setDetails(DEFAULT_DETAILS);
+    localStorage.removeItem(STORAGE_KEY);
+    setError(null);
+    setActiveMenu(null);
+  };
+
   // --- Handlers ---
   const enterPrintPreview = () => { setIsExportOpen(false); setActiveMenu(null); setIsPrinting(true); };
   const executePrint = () => { window.focus(); setTimeout(() => { try { window.print(); } catch (e) { setError("Print blocked."); } }, 200); };
@@ -148,12 +253,13 @@ export default function App() {
   // --- Data Portability: Export JSON ---
   const handleExportConfig = () => {
     const config = {
-      version: '9.1',
+      version: '9.2',
       gridSize,
       desks: Array.from(desks),
       seats,
       studentMetadata,
       details,
+      teacherConstraints,
       exportedAt: new Date().toISOString()
     };
     const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
@@ -162,41 +268,178 @@ export default function App() {
     link.href = url;
     link.download = `Felix_${details.className.replace(/\s+/g, '_')}_Config.json`;
     link.click();
+    URL.revokeObjectURL(url);
     setIsExportOpen(false);
   };
 
-  // --- Data Portability: Import JSON ---
-  const handleImportConfig = (e) => {
-    const file = e.target.files[0];
+  // --- Data Portability: Export CSV ---
+  const handleExportCSV = () => {
+    const sortedCoords = Array.from(desks).sort((a, b) => {
+      const [ra, ca] = a.split('-').map(Number);
+      const [rb, cb] = b.split('-').map(Number);
+      return ra !== rb ? ra - rb : ca - cb;
+    });
+
+    const rows = [['Row', 'Col', 'StudentName', 'Accommodation']];
+    sortedCoords.forEach((coord) => {
+      const [r, c] = coord.split('-');
+      const name = seats[coord] || '';
+      const acc = studentMetadata[coord]?.type || '';
+      rows.push([r, c, escapeCSV(name), escapeCSV(acc)]);
+    });
+
+    const csvContent = rows.map(r => r.join(',')).join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Felix_${details.className.replace(/\s+/g, '_')}_Roster.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setIsExportOpen(false);
+  };
+
+  // --- Data Portability: Unified JSON / CSV Processing ---
+  const processImportFile = (file) => {
     if (!file) return;
 
+    const isCSV = file.name.toLowerCase().endsWith('.csv');
     const reader = new FileReader();
+
     reader.onload = (event) => {
+      const content = String(event.target.result || '');
       try {
-        const data = JSON.parse(event.target.result);
-        if (data.gridSize && data.desks) {
-          setGridSize(data.gridSize);
-          setDesks(new Set(data.desks));
-          setSeats(data.seats || {});
-          setStudentMetadata(data.studentMetadata || {});
-          setDetails(data.details || details);
+        if (isCSV) {
+          const lines = content.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+          if (lines.length === 0) throw new Error('CSV is empty.');
+
+          const firstCols = parseCSVLine(lines[0]).map(h => h.toLowerCase());
+          const hasHeader =
+            firstCols.includes('row') ||
+            firstCols.includes('studentname') ||
+            firstCols.includes('student') ||
+            firstCols.includes('name');
+          const dataLines = hasHeader ? lines.slice(1) : lines;
+
+          const newDesks = new Set(desks);
+          const newSeats = {};
+          const newMeta = {};
+          let maxR = gridSize.rows - 1;
+          let maxC = gridSize.cols - 1;
+
+          // Determine if 4-col (Row,Col,StudentName,Accommodation) or 2-col (StudentName,Accommodation)
+          const firstDataCols = dataLines.length > 0 ? parseCSVLine(dataLines[0]) : [];
+          const isFourCol =
+            (firstCols.includes('row') && firstCols.includes('col')) ||
+            (firstDataCols.length >= 3 && !Number.isNaN(Number(firstDataCols[0])) && !Number.isNaN(Number(firstDataCols[1])));
+
+          if (isFourCol) {
+            newDesks.clear();
+            dataLines.forEach((line) => {
+              const cols = parseCSVLine(line);
+              const r = parseInt(cols[0], 10);
+              const c = parseInt(cols[1], 10);
+              if (Number.isNaN(r) || Number.isNaN(c) || r < 0 || c < 0) return;
+              const coord = `${r}-${c}`;
+              newDesks.add(coord);
+              if (r > maxR) maxR = r;
+              if (c > maxC) maxC = c;
+              const studentName = (cols[2] || '').trim();
+              const acc = normalizeAccommodation(cols[3]);
+              if (studentName) newSeats[coord] = studentName;
+              if (acc) newMeta[coord] = { isPriority: true, type: acc };
+            });
+          } else {
+            const activeQueue = Array.from(desks).sort((a, b) => {
+              const [ra, ca] = a.split('-').map(Number);
+              const [rb, cb] = b.split('-').map(Number);
+              return ra !== rb ? ra - rb : ca - cb;
+            });
+            dataLines.forEach((line, idx) => {
+              const cols = parseCSVLine(line);
+              const studentName = (cols[0] || '').trim();
+              if (!studentName) return;
+              const coord = activeQueue[idx];
+              if (!coord) return;
+              newSeats[coord] = studentName;
+              const acc = normalizeAccommodation(cols[1]);
+              if (acc) newMeta[coord] = { isPriority: true, type: acc };
+            });
+          }
+
+          setGridSize({ rows: Math.max(gridSize.rows, maxR + 1), cols: Math.max(gridSize.cols, maxC + 1) });
+          setDesks(newDesks);
+          setSeats(newSeats);
+          setStudentMetadata(newMeta);
           setError(null);
           setIsExportOpen(false);
         } else {
-          throw new Error("Invalid Felix format.");
+          const data = JSON.parse(content);
+          if (data.gridSize && data.desks) {
+            setGridSize(data.gridSize);
+            setDesks(new Set(data.desks));
+            setSeats(data.seats || {});
+            setStudentMetadata(data.studentMetadata || {});
+            setDetails(data.details || details);
+            if (typeof data.teacherConstraints === 'string') {
+              setTeacherConstraints(data.teacherConstraints);
+            }
+            setError(null);
+            setIsExportOpen(false);
+          } else {
+            throw new Error("Invalid Felix JSON format.");
+          }
         }
       } catch (err) {
-        setError("Import failed: Invalid file.");
+        setError(`Import failed: ${err.message || 'Invalid file.'}`);
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleImportFile = (e) => {
+    const file = e.target.files?.[0];
+    processImportFile(file);
     e.target.value = null;
   };
 
+  // --- Drag-and-Drop Handlers ---
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDraggingFile) setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setIsDraggingFile(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+
+    const name = file.name.toLowerCase();
+    if (!name.endsWith('.json') && !name.endsWith('.csv') && !name.endsWith('.txt')) {
+      setError('Unsupported file type. Drop a Felix .json or .csv file.');
+      setActiveMenu('gem');
+      return;
+    }
+
+    processImportFile(file);
+  };
+
+  // --- ICT Co-Teacher Gemini Engine ---
   const generateSeatingWithGemini = async () => {
     if (!rosterInput.trim()) { setError("Roster is empty."); return; }
     if (!apiKey) {
-      setError("Missing API key. Check VITE_GEMINI_API_KEY in .env or GitHub Secrets.");
+      setError("Missing API key. Check VITE_GEMINI_API_KEY in .env.local or GitHub Secrets.");
       return;
     }
 
@@ -211,14 +454,44 @@ export default function App() {
     };
 
     const systemPrompt = `
-      You are 'Felix', a state-aware seating assistant for educators.
-      RULES:
-      1. MERGE: Keep existing names in 'currentSeating' unless specifically asked to move them.
-      2. COMPLIANCE: Students tagged with IEP, 504, or ELL must be placed in Row 0 or Row 1 (front of classroom).
-      3. ASSIGNMENTS: Assign students to coordinates in 'activeDesks' first. Create new valid grid coordinates only if active desk capacity is exceeded.
-      4. RETURN ONLY JSON.
-      JSON SCHEMA: { "assignments": { "row-col": "Name" }, "metadata": { "row-col": { "isPriority": true, "type": "IEP|504|ELL" } } }
-    `;
+You are 'Felix', an expert Integrated Co-Teaching (ICT) and Special Education classroom seating strategist.
+Your goal is to maximize Least Restrictive Environment (LRE) access, proximity to instruction, peer modeling, and smooth classroom flow.
+
+INPUTS YOU WILL RECEIVE:
+- 'gridSize': { rows, cols } where Row 0 is closest to the Front of Classroom monitor and higher row numbers move toward the back.
+- 'activeDesks': Array of "row-col" strings representing currently placed desks.
+- 'currentSeating': Map of "row-col" -> "Student Name" for already-seated students.
+- 'metadata': Existing priority flags for seated students.
+- 'teacherConstraints': Optional natural-language notes (e.g., separate specific students, near door, left-hand aisle).
+- 'rosterInput': New students to place, optionally tagged with IEP, 504, ELL, ENL, or brief behavioral/learning notes.
+
+RULES (IN STRICT PRIORITY ORDER):
+1. MERGE & PRESERVE: Keep every student already in 'currentSeating' at their current coordinate unless 'teacherConstraints' or 'rosterInput' explicitly asks to move them.
+2. LEGAL & ACCESSIBILITY COMPLIANCE (IEP / 504 / ELL / ENL):
+   - Place students tagged with IEP, 504, ELL, or ENL in Row 0 or Row 1 (front of room) whenever open active desks exist in those rows.
+   - Avoid isolated back-corner seats for priority students unless explicitly requested.
+   - Favor aisle-adjacent or perimeter-accessible desks when notes mention check-ins, sensory breaks, para support, or mobility needs.
+3. HETEROGENEOUS GROUPING & PEER MODELING:
+   - When active desks are arranged in clusters (pairs, trios, quads), distribute students with academic or language supports alongside general-education peer models rather than clustering all high-need learners together.
+   - If notes indicate a student is a strong bilingual or peer model, pair them thoughtfully with ELL/ENL or IEP learners when appropriate.
+4. EXPLICIT CONSTRAINTS:
+   - Honor every separation request ("keep apart from..."), adjacency request ("sit near..."), and physical preference ("near door", "front left", "away from window") before filling remaining seats randomly.
+5. DESK CAPACITY:
+   - Assign students ONLY to coordinates listed in 'activeDesks' first.
+   - Only create new valid grid coordinates (within 0..rows-1 and 0..cols-1) if all active desks are occupied and more students remain.
+6. OUTPUT FORMAT:
+   - Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):
+   {
+     "assignments": { "row-col": "Student Name" },
+     "metadata": {
+       "row-col": {
+         "isPriority": true,
+         "type": "IEP|504|ELL"
+       }
+     }
+   }
+   - Only include entries in 'metadata' for students with an IEP, 504, or ELL/ENL tag (normalize ENL to "ELL").
+`;
 
     const fetchWithRetry = async (retries = 0) => {
       try {
@@ -226,7 +499,11 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: `Current State: ${JSON.stringify(currentState)}\nNew Roster: ${rosterInput}` }] }],
+            contents: [{
+              parts: [{
+                text: `Current State: ${JSON.stringify(currentState)}\nTeacher Constraints: ${teacherConstraints || 'None'}\nNew Roster: ${rosterInput}`
+              }]
+            }],
             systemInstruction: { parts: [{ text: systemPrompt }] },
             generationConfig: { responseMimeType: "application/json" }
           })
@@ -307,8 +584,8 @@ export default function App() {
   return (
     <div className={`h-screen bg-slate-100 text-slate-900 font-sans overflow-hidden flex flex-col relative ${isPrinting ? 'bg-white' : ''}`}>
       
-      {/* HIDDEN FILE INPUT FOR IMPORT */}
-      <input type="file" ref={fileInputRef} className="hidden" accept=".json,.txt" onChange={handleImportConfig} />
+      {/* HIDDEN FILE INPUT FOR JSON/CSV IMPORT */}
+      <input type="file" ref={fileInputRef} className="hidden" accept=".json,.csv,.txt" onChange={handleImportFile} />
 
       {/* PRINT TOOLBAR */}
       {isPrinting && (
@@ -330,7 +607,9 @@ export default function App() {
           </div>
           <div className="flex flex-col justify-center">
             <h1 className="text-3xl font-black leading-[0.8] tracking-tighter uppercase italic">Felix</h1>
-            <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-blue-100 opacity-90 mt-1">Rally Seating Assistant</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-blue-100 opacity-90 mt-1">
+              Rally Seating Assistant • <span className="text-blue-200">{saveStatus}</span>
+            </p>
           </div>
         </div>
 
@@ -338,6 +617,7 @@ export default function App() {
           <button onClick={() => setActiveMenu(activeMenu === 'config' ? null : 'config')} className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-all ${activeMenu === 'config' ? 'bg-blue-800 text-white' : 'bg-white/10 text-white hover:bg-white/20'}`}><Settings size={16} /> Room Layout</button>
           <button onClick={() => setActiveMenu(activeMenu === 'gem' ? null : 'gem')} className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-all ${activeMenu === 'gem' ? 'bg-indigo-700 text-white' : 'bg-white/10 text-white hover:bg-white/20'}`}><BrainCircuit size={16} /> Gem Engine</button>
           <div className="w-px h-6 bg-white/20 mx-2"></div>
+          <button onClick={handleExportConfig} title="Quick Save (.json)" className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-white/10 rounded-xl hover:bg-white/20 transition-all"><Save size={15} /> Save</button>
           <div className="relative">
             <button onClick={() => setIsExportOpen(!isExportOpen)} className="flex items-center gap-2 px-5 py-2 text-sm font-bold text-blue-600 bg-white rounded-xl hover:bg-blue-50 transition-all shadow-lg"><Download size={16} /> Export <ChevronDown size={14} /></button>
             {isExportOpen && (
@@ -345,8 +625,9 @@ export default function App() {
                 <button onClick={enterPrintPreview} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"><Printer size={16} className="text-blue-500" /> Print / PDF</button>
                 <button onClick={handleExportImage} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 border-t"><ImageIcon size={16} className="text-green-500" /> Download PNG</button>
                 <div className="bg-slate-50 px-4 py-2 text-[10px] font-black text-slate-400 uppercase tracking-widest border-y">Data Portability</div>
-                <button onClick={handleExportConfig} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"><Save size={16} className="text-indigo-500" /> Save Configuration</button>
-                <button onClick={() => fileInputRef.current.click()} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"><Upload size={16} className="text-amber-500" /> Load Configuration</button>
+                <button onClick={handleExportConfig} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"><Save size={16} className="text-indigo-500" /> Save Full Chart (.json)</button>
+                <button onClick={handleExportCSV} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 border-t"><FileSpreadsheet size={16} className="text-emerald-600" /> Export Roster (.csv)</button>
+                <button onClick={() => fileInputRef.current?.click()} className="w-full flex items-center gap-3 px-4 py-3 text-sm font-bold text-slate-700 hover:bg-slate-50 border-t"><Upload size={16} className="text-amber-500" /> Load Chart (.json / .csv)</button>
               </div>
             )}
           </div>
@@ -375,7 +656,11 @@ export default function App() {
               <div className="space-y-1 pt-4 border-t">
                 <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-4">Class Info</h3>
                 <input placeholder="Course Name" value={details.className} onChange={e => setDetails({...details, className: e.target.value})} className="w-full text-sm font-bold border-b pb-1 focus:border-blue-500 outline-none" />
+                <input placeholder="Period / Section" value={details.period} onChange={e => setDetails({...details, period: e.target.value})} className="w-full text-xs font-bold text-slate-600 border-b pb-1 pt-3 focus:border-blue-500 outline-none" />
               </div>
+              <button onClick={handleClearChart} className="w-full flex items-center justify-center gap-2 py-2.5 bg-red-50 text-red-600 border border-red-200 rounded-xl text-xs font-bold hover:bg-red-100 transition-all">
+                <Trash2 size={14} /> Clear Chart & Reset
+              </button>
             </div>
             <div className="col-span-2 space-y-4 border-l pl-8">
               <h3 className="text-[10px] font-black text-indigo-500 uppercase tracking-widest flex items-center gap-2"><LayoutGrid size={14}/> Quick Layout Presets</h3>
@@ -396,14 +681,37 @@ export default function App() {
         <div className={`absolute left-1/2 -translate-x-1/2 top-0 w-full max-w-4xl bg-white shadow-2xl rounded-b-3xl border transition-all duration-300 transform ${activeMenu === 'gem' ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 invisible'}`}>
           <div className="p-8 flex gap-8">
             <div className="flex-1 space-y-4">
-              <div className="flex justify-between items-center"><h3 className="text-[10px] font-black text-indigo-500 uppercase tracking-widest italic">Intelligence Sync</h3><HelpCircle size={18} className="text-slate-300 cursor-pointer hover:text-indigo-500" onClick={() => setIsHelpModalOpen(true)} /></div>
-              <textarea value={rosterInput} onChange={(e) => setRosterInput(e.target.value)} placeholder={`Paste names here (e.g. John Doe - IEP, Jane Smith)...`} className="w-full h-48 p-4 bg-slate-50 border-2 rounded-2xl font-mono text-sm outline-none focus:border-indigo-400" />
+              <div className="flex justify-between items-center">
+                <h3 className="text-[10px] font-black text-indigo-500 uppercase tracking-widest italic">ICT Intelligence Sync</h3>
+                <HelpCircle size={18} className="text-slate-300 cursor-pointer hover:text-indigo-500" onClick={() => setIsHelpModalOpen(true)} />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Co-Teaching & Behavioral Notes (Optional)</label>
+                <textarea
+                  value={teacherConstraints}
+                  onChange={(e) => setTeacherConstraints(e.target.value)}
+                  placeholder="e.g. Separate Marcus and Devon; keep Maya near front aisle for para check-ins; pair ELL students with bilingual peer models..."
+                  className="w-full h-20 p-3 bg-indigo-50/40 border border-indigo-200 rounded-xl text-xs outline-none focus:border-indigo-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Student Roster</label>
+                <textarea
+                  value={rosterInput}
+                  onChange={(e) => setRosterInput(e.target.value)}
+                  placeholder={`Paste first names + initials (e.g. Maya R. - IEP, Devon K. - 504, Luis M. - ENL)...`}
+                  className="w-full h-36 p-4 bg-slate-50 border-2 rounded-2xl font-mono text-sm outline-none focus:border-indigo-400"
+                />
+              </div>
               <button disabled={isGenerating || !rosterInput.trim()} onClick={generateSeatingWithGemini} className="w-full py-4 bg-indigo-600 text-white rounded-2xl font-bold transition-all flex items-center justify-center gap-2 hover:bg-indigo-700 shadow-lg">{isGenerating ? <Loader2 className="animate-spin" /> : <Sparkles />} {isGenerating ? 'Synthesizing...' : 'Sync Seating Chart'}</button>
             </div>
             <div className="w-64 space-y-4 border-l pl-8 shrink-0">
               <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Refinement</h4>
               <button onClick={sortAlpha} className="w-full flex items-center gap-3 p-3 bg-white border rounded-xl text-xs font-bold hover:bg-slate-50 transition-all"><ArrowDownAZ size={16} /> Sort Alphabetical</button>
               <button onClick={shuffleSeats} className="w-full flex items-center gap-3 p-3 bg-white border rounded-xl text-xs font-bold hover:bg-slate-50 transition-all"><Shuffle size={16} /> Random Shuffle</button>
+              <div className="p-3 bg-slate-50 border rounded-xl text-[10px] text-slate-500 leading-relaxed">
+                <strong className="text-slate-700">Privacy Tip:</strong> Use first name + last initial (e.g., <em>Maya R. - IEP</em>) when pasting rosters.
+              </div>
               {error && <div className="p-3 bg-red-50 text-red-600 text-[10px] font-bold rounded-lg border border-red-100 flex items-center gap-2"><AlertCircle size={12}/> {error}</div>}
             </div>
           </div>
@@ -413,8 +721,29 @@ export default function App() {
       {/* MAIN CONTENT AREA */}
       <main className={`flex-1 relative overflow-y-auto bg-slate-100 flex flex-col items-center pt-8 ${isPrinting ? 'bg-white pt-0' : ''}`}>
         <div className={`max-w-[1400px] w-full px-6 flex-1 flex flex-col items-center ${isPrinting ? 'px-0' : ''}`}>
-          <div ref={gridRef} className={`w-full bg-white rounded-[32px] border-2 border-slate-300 shadow-sm p-12 relative min-h-[700px] flex flex-col transition-all print-layout-card ${isPrinting ? 'rounded-none border-none shadow-none p-0' : ''}`}>
-            
+          <div
+            ref={gridRef}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={`w-full bg-white rounded-[32px] border-2 shadow-sm p-12 relative min-h-[700px] flex flex-col transition-all print-layout-card ${
+              isDraggingFile
+                ? 'border-dashed border-indigo-500 bg-indigo-50/40 ring-4 ring-indigo-200'
+                : 'border-slate-300'
+            } ${isPrinting ? 'rounded-none border-none shadow-none p-0' : ''}`}
+          >
+            {/* DRAG-AND-DROP OVERLAY */}
+            {isDraggingFile && !isPrinting && (
+              <div className="pointer-events-none absolute inset-0 z-40 rounded-[32px] bg-indigo-600/10 backdrop-blur-[1px] flex items-center justify-center">
+                <div className="bg-white border-2 border-indigo-500 shadow-2xl rounded-2xl px-8 py-5 flex items-center gap-3">
+                  <Upload className="text-indigo-600" size={24} />
+                  <span className="text-sm font-black uppercase tracking-widest text-indigo-900">
+                    Drop .JSON or .CSV to Load Chart
+                  </span>
+                </div>
+              </div>
+            )}
+
             <div className="w-full max-w-2xl h-14 bg-slate-900 border-2 border-slate-800 mx-auto mb-20 rounded-2xl flex items-center justify-center gap-4 shadow-lg shrink-0">
               <Monitor className="text-white opacity-80" size={24} />
               <span className="text-white font-black text-[11px] uppercase tracking-[0.6em]">Front of Classroom</span>
@@ -449,6 +778,7 @@ export default function App() {
                             )}
                             <input autoFocus={!studentName} type="text" value={studentName || ''} placeholder="..." onChange={(e) => handleManualEdit(key, e.target.value)} className={`w-full h-full text-center bg-transparent border-none font-black uppercase tracking-tight focus:ring-0 placeholder:text-slate-300 z-10 ${getFontSize(studentName)} ${studentName ? 'text-slate-900' : 'text-indigo-400'}`} />
                             {meta?.isPriority && <div className="absolute -top-2 -right-2 p-1.5 bg-amber-500 rounded-full shadow-lg no-print z-20 border-2 border-white"><CheckCircle2 className="w-3 h-3 text-white" /></div>}
+                            {meta?.type && !isPrinting && <span className="absolute bottom-1 right-2 text-[7px] font-black text-amber-600 uppercase z-20">{meta.type}</span>}
                           </div>
                         )}
                         {!isPrinting && <span className="absolute text-[8px] font-mono font-black text-slate-800 -bottom-4 opacity-50 no-print">{r}:{c}</span>}
@@ -510,7 +840,7 @@ export default function App() {
             <div className="p-8 overflow-y-auto text-slate-600 space-y-4 text-sm font-medium leading-relaxed">
                 <p><strong>Felix</strong> prioritizes your privacy as an educator.</p>
                 <p><strong>1. Advertising:</strong> We use Google AdSense to serve ads. Google uses cookies based on prior visits. You can opt-out at Google Ad Settings.</p>
-                <p><strong>2. Data Storage:</strong> This is a local-first app. Student data is stored in your browser's session and is not retained on our servers.</p>
+                <p><strong>2. Data Storage:</strong> This is a local-first app. Student data is stored in your browser's localStorage and exported files only—it is not retained on our servers.</p>
                 <p><strong>3. Consent:</strong> By using Felix, you agree to this policy.</p>
             </div>
             <div className="p-8 bg-slate-50 border-t flex justify-end">
@@ -530,8 +860,12 @@ export default function App() {
             </div>
             <div className="p-10 space-y-8 overflow-y-auto max-h-[70vh]">
               <div className="space-y-4 text-sm font-bold text-slate-600">
-                <h4 className="font-black text-indigo-900 text-xl tracking-tight uppercase">Compliance Sync:</h4>
-                <p className="leading-relaxed">Add <strong>IEP</strong>, <strong>504</strong>, or <strong>ELL</strong> next to names in the roster. Felix will automatically prioritize those students for front-row seating.</p>
+                <h4 className="font-black text-indigo-900 text-xl tracking-tight uppercase">ICT Co-Teacher Sync:</h4>
+                <p className="leading-relaxed">Tag students with <strong>IEP</strong>, <strong>504</strong>, <strong>ELL</strong>, or <strong>ENL</strong> and add optional pairing or separation notes. Felix prioritizes front-row and aisle-accessible placement while distributing peer models across clusters.</p>
+              </div>
+              <div className="space-y-4 text-sm font-bold text-slate-600">
+                <h4 className="font-black text-indigo-900 text-xl tracking-tight uppercase">Auto-Save & Portability:</h4>
+                <p className="leading-relaxed">Your chart auto-saves to this browser. Use <strong>Save</strong> or <strong>Export</strong> to download a full <code>.json</code> snapshot or a spreadsheet-friendly <code>.csv</code> roster, and load either format via the menu or by dragging and dropping the file directly onto the seating grid.</p>
               </div>
               <div className="space-y-4 text-sm font-bold text-slate-600">
                 <h4 className="font-black text-indigo-900 text-xl tracking-tight uppercase">Manual Overrides:</h4>
